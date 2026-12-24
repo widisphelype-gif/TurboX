@@ -25,7 +25,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 TurboXScreen(
-                    onConnect = { requestShizukuPermission() },
+                    onConnect = { callback -> requestShizukuPermission(callback) },
+                    onOpenWirelessDebugging = { openWirelessDebuggingSettings() },
+                    onCheckConnection = { checkShizukuConnection() },
                     onReadDisplay = { callback -> executor.execute { callback(readDisplayInfo()) } },
                     onApplyScale = { scale, callback -> executor.execute { callback(applyResolutionScale(scale)) } },
                     onRestore = { callback -> executor.execute { callback(restoreDisplay()) } },
@@ -43,13 +45,38 @@ class MainActivity : ComponentActivity() {
         startService(Intent(this, FloatingCounterService::class.java))
     }
 
-    private fun requestShizukuPermission() {
-        if (!Shizuku.pingBinder()) return
-        if (Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+    private fun openWirelessDebuggingSettings() {
+        try {
+            startActivity(Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"))
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+        }
+    }
+
+    private fun checkShizukuConnection(): String = when {
+        !Shizuku.pingBinder() -> "Shizuku ainda não está ativo. Ative a Depuração sem fio, pareie pelo app Shizuku e toque em Iniciar."
+        Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED -> "Conectado! Shizuku está ativo e autorizado."
+        else -> "Shizuku está ativo. Falta autorizar o TurboX."
+    }
+
+    private fun requestShizukuPermission(callback: (String) -> Unit) {
+        if (!Shizuku.pingBinder()) {
+            callback("Shizuku não está ativo. Abra a Depuração sem fio e inicie o Shizuku primeiro.")
+            return
+        }
+        if (Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            callback("Conectado! Shizuku já autorizou o TurboX.")
+            return
+        }
         Shizuku.addRequestPermissionResultListener { requestCode, grantResult ->
-            if (requestCode == permissionRequestCode && grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) { }
+            if (requestCode == permissionRequestCode) {
+                callback(if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    "Permissão concedida! TurboX conectado pelo Shizuku."
+                else "Permissão negada. Autorize o TurboX na solicitação do Shizuku.")
+            }
         }
         Shizuku.requestPermission(permissionRequestCode)
+        callback("Solicitação enviada. Aceite a permissão do TurboX na tela do Shizuku.")
     }
 
     private fun runShell(command: String): String {
@@ -90,7 +117,9 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun TurboXScreen(
-    onConnect: () -> Unit,
+    onConnect: ((String) -> Unit) -> Unit,
+    onOpenWirelessDebugging: () -> Unit,
+    onCheckConnection: () -> String,
     onReadDisplay: ((String) -> Unit) -> Unit,
     onApplyScale: (Int, (String) -> Unit) -> Unit,
     onRestore: ((String) -> Unit) -> Unit,
@@ -112,8 +141,12 @@ private fun TurboXScreen(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Conexão ADB / Shizuku", style = MaterialTheme.typography.titleLarge)
-                    Text("Conecte o Shizuku iniciado por depuração sem fio. O pareamento é feito pelo próprio Android/Shizuku.")
-                    Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Text("Conectar ao Shizuku") }
+                    Text("Conexão sem cabo usando a Depuração sem fio do Android. O pareamento é feito pelo Android e o Shizuku libera os comandos ADB para o TurboX.")
+                    Button(onClick = onOpenWirelessDebugging, modifier = Modifier.fillMaxWidth()) { Text("1. Abrir Depuração sem fio") }
+                    Text("Ative a opção no Android. Depois, no app Shizuku, escolha parear, informe o código exibido pelo Android e toque em Iniciar.")
+                    Button(onClick = { onConnect { status = it } }, modifier = Modifier.fillMaxWidth()) { Text("2. Autorizar TurboX no Shizuku") }
+                    OutlinedButton(onClick = { status = onCheckConnection() }, modifier = Modifier.fillMaxWidth()) { Text("Verificar conexão") }
+                    Text(status, style = MaterialTheme.typography.bodySmall)
                 }
             }
             Card(Modifier.fillMaxWidth()) {
