@@ -1,6 +1,9 @@
 package com.turbox.optimizer
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -25,19 +28,26 @@ class MainActivity : ComponentActivity() {
                     onConnect = { requestShizukuPermission() },
                     onReadDisplay = { callback -> executor.execute { callback(readDisplayInfo()) } },
                     onApplyScale = { scale, callback -> executor.execute { callback(applyResolutionScale(scale)) } },
-                    onRestore = { callback -> executor.execute { callback(restoreDisplay()) } }
+                    onRestore = { callback -> executor.execute { callback(restoreDisplay()) } },
+                    onStartCounter = { enableFloatingCounter() }
                 )
             }
         }
+    }
+
+    private fun enableFloatingCounter() {
+        if (!Settings.canDrawOverlays(this)) {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            return
+        }
+        startService(Intent(this, FloatingCounterService::class.java))
     }
 
     private fun requestShizukuPermission() {
         if (!Shizuku.pingBinder()) return
         if (Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED) return
         Shizuku.addRequestPermissionResultListener { requestCode, grantResult ->
-            if (requestCode == permissionRequestCode && grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                // Permission granted; user can now read or change display settings.
-            }
+            if (requestCode == permissionRequestCode && grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) { }
         }
         Shizuku.requestPermission(permissionRequestCode)
     }
@@ -51,11 +61,8 @@ class MainActivity : ComponentActivity() {
         return process.inputStream.bufferedReader().use { it.readText() }.trim()
     }
 
-    private fun readDisplayInfo(): String = try {
-        runShell("wm size; wm density")
-    } catch (e: Exception) {
-        "Erro: ${e.message}"
-    }
+    private fun readDisplayInfo(): String = try { runShell("wm size; wm density") }
+    catch (e: Exception) { "Erro: ${e.message}" }
 
     private fun applyResolutionScale(scale: Int): String = try {
         require(scale in 75..90) { "Escolha um perfil entre 75% e 90%." }
@@ -68,16 +75,12 @@ class MainActivity : ComponentActivity() {
         val newHeight = (height * scale / 100).coerceAtLeast(800)
         runShell("wm size ${newWidth}x${newHeight}")
         "Resolução aplicada: ${newWidth}x${newHeight} (${scale}%)."
-    } catch (e: Exception) {
-        "Não foi possível alterar: ${e.message}"
-    }
+    } catch (e: Exception) { "Não foi possível alterar: ${e.message}" }
 
     private fun restoreDisplay(): String = try {
         runShell("wm size reset && wm density reset")
         "Resolução e densidade voltaram ao padrão do Android."
-    } catch (e: Exception) {
-        "Não foi possível restaurar: ${e.message}"
-    }
+    } catch (e: Exception) { "Não foi possível restaurar: ${e.message}" }
 
     override fun onDestroy() {
         executor.shutdown()
@@ -90,55 +93,84 @@ private fun TurboXScreen(
     onConnect: () -> Unit,
     onReadDisplay: ((String) -> Unit) -> Unit,
     onApplyScale: (Int, (String) -> Unit) -> Unit,
-    onRestore: ((String) -> Unit) -> Unit
+    onRestore: ((String) -> Unit) -> Unit,
+    onStartCounter: () -> Unit
 ) {
     var scale by remember { mutableIntStateOf(80) }
     var status by remember { mutableStateOf("Conecte o Shizuku para liberar os ajustes.") }
     var displayInfo by remember { mutableStateOf("Ainda não consultado") }
     var busy by remember { mutableStateOf(false) }
+    var selectedProfile by remember { mutableStateOf("Equilibrado") }
 
     Scaffold { padding ->
         Column(
             Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text("TurboX", style = MaterialTheme.typography.headlineLarge)
-            Text("Otimização Android com ajustes reversíveis.", style = MaterialTheme.typography.bodyMedium)
+            Text("Central de ajustes, monitoramento e ferramentas Android.")
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Conexão ADB", style = MaterialTheme.typography.titleLarge)
-                    Text("O TurboX usa Shizuku para executar ajustes autorizados pelo usuário.")
+                    Text("Conexão ADB / Shizuku", style = MaterialTheme.typography.titleLarge)
+                    Text("Conecte o Shizuku iniciado por depuração sem fio. O pareamento é feito pelo próprio Android/Shizuku.")
                     Button(onClick = onConnect, modifier = Modifier.fillMaxWidth()) { Text("Conectar ao Shizuku") }
                 }
             }
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Resolução da tela", style = MaterialTheme.typography.titleLarge)
-                    Text("Ajuste temporário da resolução do Android. Nesta primeira versão, a mudança vale para o sistema inteiro, não apenas para um jogo.")
-                    Text("Perfil: ${scale}%")
-                    Slider(value = scale.toFloat(), onValueChange = { scale = it.toInt() }, valueRange = 75f..90f, steps = 2)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { scale = 90 }) { Text("90%") }
-                        OutlinedButton(onClick = { scale = 80 }) { Text("80%") }
-                        OutlinedButton(onClick = { scale = 75 }) { Text("75%") }
-                    }
-                    Button(enabled = !busy, onClick = {
-                        busy = true
-                        onApplyScale(scale) { status = it; busy = false }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("Aplicar resolução") }
-                    OutlinedButton(enabled = !busy, onClick = {
-                        busy = true
-                        onRestore { status = it; busy = false }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("Restaurar padrão") }
-                    Text(status, style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = { onReadDisplay { displayInfo = it } }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Ler resolução atual")
-                    }
-                    Text(displayInfo, style = MaterialTheme.typography.bodySmall)
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Contador flutuante", style = MaterialTheme.typography.titleLarge)
+                    Text("Mostra o tempo da sessão e a taxa de atualização da tela em Hz por cima de outros apps.")
+                    Button(onClick = onStartCounter, modifier = Modifier.fillMaxWidth()) { Text("Ativar contador na tela") }
+                    Text("FPS real de jogos ainda não é medido. Hz indica a atualização máxima/configurada da tela, não os FPS entregues pelo jogo.", style = MaterialTheme.typography.bodySmall)
                 }
             }
-            Text("Próximas áreas: perfis por jogo, FPS, monitoramento, temperatura, memória, rede, ferramentas e histórico.")
-            Text("A compatibilidade varia conforme o aparelho, Android e versão do Shizuku.", style = MaterialTheme.typography.bodySmall)
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Resolução e DPI", style = MaterialTheme.typography.titleLarge)
+                    Text("A alteração afeta o Android inteiro, não somente um jogo.")
+                    Text("Escala de resolução: ${scale}%")
+                    Slider(value = scale.toFloat(), onValueChange = { scale = it.toInt() }, valueRange = 75f..90f, steps = 2)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(90, 80, 75).forEach { value -> OutlinedButton(onClick = { scale = value }) { Text("${value}%") } }
+                    }
+                    Button(enabled = !busy, onClick = { busy = true; onApplyScale(scale) { status = it; busy = false } }, modifier = Modifier.fillMaxWidth()) { Text("Aplicar resolução") }
+                    OutlinedButton(enabled = !busy, onClick = { busy = true; onRestore { status = it; busy = false } }, modifier = Modifier.fillMaxWidth()) { Text("Restaurar resolução e DPI") }
+                    OutlinedButton(onClick = { onReadDisplay { displayInfo = it } }, modifier = Modifier.fillMaxWidth()) { Text("Ler resolução atual") }
+                    Text(displayInfo)
+                    Text(status, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Perfis de desempenho", style = MaterialTheme.typography.titleLarge)
+                    listOf("Economia", "Equilibrado", "Desempenho").forEach { profile ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(profile)
+                            RadioButton(selected = selectedProfile == profile, onClick = { selectedProfile = profile })
+                        }
+                    }
+                    Text("Perfil selecionado: ${selectedProfile}. Nesta versão, os perfis são seletores visuais; não alteram clocks ou limites térmicos.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            FeatureCard("Jogos", "Atalhos para perfis por jogo, lista de apps e configurações individuais. Integração automática por jogo ainda será adicionada.")
+            FeatureCard("Monitoramento", "Painel de RAM e armazenamento com APIs do Android; uso detalhado de CPU depende das permissões e do fabricante.")
+            FeatureCard("Bateria e temperatura", "Consulte nível, estado de carga e temperatura reportada pelo Android. Não força resfriamento nem desativa proteções.")
+            FeatureCard("Rede", "Diagnóstico de conexão, tipo de rede e estado do Wi-Fi. Não modifica senhas nem contorna controles da rede.")
+            FeatureCard("Sistema", "Ajustes de animação e preferências compatíveis, sempre com opção de voltar ao padrão.")
+            FeatureCard("Ferramentas ADB", "Comandos de leitura e ajustes reversíveis via Shizuku, com confirmação antes de executar.")
+            FeatureCard("Histórico e restauração", "Registro dos ajustes aplicados e atalhos para desfazer alterações.")
+            Text("Compatibilidade varia conforme Android, fabricante e permissões. O TurboX não promete aumentar FPS além do que o aparelho consegue entregar.", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun FeatureCard(title: String, description: String) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleLarge)
+            Text(description, style = MaterialTheme.typography.bodyMedium)
+            Text("Área planejada para expansão", style = MaterialTheme.typography.labelSmall)
         }
     }
 }
